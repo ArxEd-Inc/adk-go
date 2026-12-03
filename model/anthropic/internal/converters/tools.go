@@ -29,6 +29,7 @@ import (
 	"strings"
 
 	"github.com/anthropics/anthropic-sdk-go"
+	"github.com/anthropics/anthropic-sdk-go/packages/param"
 	"google.golang.org/genai"
 )
 
@@ -284,7 +285,34 @@ func functionInputSchema(
 	}
 	input.ExtraFields = extraFields
 
-	return input, inputExamples
+	return withSortedExtraFields(input), inputExamples
+}
+
+// withSortedExtraFields makes input serialize the same bytes on every request. The SDK writes
+// ExtraFields in map iteration order, so with two or more keys an identical tool would serialize
+// differently from call to call, and tool definitions open the cached prompt prefix. With two or
+// more extra keywords, input is replaced by its raw JSON: the SDK's own fields first, as before,
+// then the extra keywords in sorted key order. Nested values are already written with sorted keys.
+// With fewer, input is returned unchanged and stays byte-identical. So is input with an empty key,
+// which the SDK rejects, or one whose JSON cannot be written, which the SDK then reports when the
+// request is marshaled.
+func withSortedExtraFields(input anthropic.ToolInputSchemaParam) anthropic.ToolInputSchemaParam {
+	if _, emptyKey := input.ExtraFields[""]; len(input.ExtraFields) < 2 || emptyKey {
+		return input
+	}
+	sdkFields := input
+	sdkFields.ExtraFields = nil
+	raw, err := sdkFields.MarshalJSON()
+	if err != nil {
+		return input
+	}
+	extras, err := json.Marshal(input.ExtraFields) // encoding/json sorts map keys
+	if err != nil {
+		return input
+	}
+	raw = append(raw[:len(raw)-1], ',')
+	raw = append(raw, extras[1:]...)
+	return param.Override[anthropic.ToolInputSchemaParam](json.RawMessage(raw))
 }
 
 // inputExamplesFromSchema returns a parameter schema's root "examples" as input_examples, each
