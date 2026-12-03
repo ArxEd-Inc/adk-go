@@ -40,7 +40,8 @@ func (deferredEntry) DeferLoading() bool { return true }
 // TestLive runs one short tool-using conversation against the real API: an
 // image and a PDF sent by file reference with a breakpoint after them, a system instruction with
 // a breakpoint of its own, reasoning carried across tool calls, and a deferred
-// tool loaded by a function response. It costs a few cents, so it runs only
+// tool loaded by a function response, each request carrying the agent-name
+// label the agent flow adds. It costs a few cents, so it runs only
 // when both OPENAI_API_KEY and OPENAI_LIVE_TEST_MODEL are set; the second
 // names the model to run against.
 func TestLive(t *testing.T) {
@@ -125,6 +126,7 @@ func liveTurn(t *testing.T, llm model.LLM, contents []*genai.Content, forceTool 
 	}
 	config := &genai.GenerateContentConfig{
 		SystemInstruction: genai.NewContentFromText(liveSystemInstruction(), genai.RoleUser),
+		Labels:            map[string]string{model.AgentNameLabel: "liveTestAgent"},
 		Tools: []*genai.Tool{{FunctionDeclarations: []*genai.FunctionDeclaration{
 			declare("lookup_order", "Looks an order up by ID and reports its status."),
 			declare("cancel_order", "Cancels an order by ID."),

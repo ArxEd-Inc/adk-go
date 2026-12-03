@@ -49,16 +49,19 @@
 //	            ResponseLogprobs with Logprobs, Tools, ToolConfig,
 //	            ThinkingConfig, ServiceTier, HTTPOptions.Timeout,
 //	            MediaResolution
-//	Rejected    TopK, CandidateCount above one, Labels, SafetySettings, an
-//	            unsupported ResponseMIMEType, CachedContent, ResponseModalities,
+//	Rejected    TopK, CandidateCount above one, any label in Labels other
+//	            than adk_agent_name, an empty non-nil Labels map,
+//	            SafetySettings, an unsupported ResponseMIMEType,
+//	            CachedContent, ResponseModalities,
 //	            SpeechConfig, AudioTimestamp, ImageConfig,
 //	            RoutingConfig, ModelSelectionConfig, ModelArmorConfig,
 //	            EnableEnhancedCivicAnswers, AudioTranscriptionConfig,
 //	            ContinuationToken, HTTPOptions apart from Timeout and Headers,
 //	            a non-empty StopSequences, the penalties and Seed
-//	Ignored     HTTPOptions.Headers; AutomaticContinuation, which has no
-//	            effect because this API never pauses a generation with
-//	            CONTINUATION
+//	Ignored     HTTPOptions.Headers; the adk_agent_name label, which the
+//	            agent flow adds to every request; AutomaticContinuation,
+//	            which has no effect because this API never pauses a
+//	            generation with CONTINUATION
 //
 // A tool whose dispatch entry implements [DeferredLoadingTool] and defers is
 // left out of the request's tools until a function response names it under
