@@ -19,7 +19,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 
 	"google.golang.org/genai"
@@ -131,7 +131,7 @@ func EnforceStrictOpenAISchema(val any) {
 		for k := range propsMap {
 			req = append(req, k)
 		}
-		sort.Strings(req)
+		slices.Sort(req)
 		schema["required"] = req
 	}
 

@@ -102,7 +102,7 @@ func MessageToLLMResponse(msg *anthropic.Message, toolKeyAliases map[string]stri
 		Content:       content,
 		UsageMetadata: UsageToMetadata(msg.Usage),
 		FinishReason:  StopReasonToFinishReason(msg.StopReason),
-		ModelVersion:  string(msg.Model),
+		ModelVersion:  msg.Model,
 	}
 
 	if msg.StopReason == anthropic.StopReasonRefusal {

@@ -195,7 +195,7 @@ func newVertexClient(ctx context.Context, cfg *Config) (anthropicsdk.Client, err
 
 // Name returns the model name.
 func (m *anthropicModel) Name() string {
-	return string(m.name)
+	return m.name
 }
 
 // Capabilities reports that Claude accepts a native output schema together

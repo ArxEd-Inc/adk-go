@@ -42,7 +42,7 @@ func convertResponse(resp *oairesponses.Response) (*genai.GenerateContentRespons
 	}
 	return &genai.GenerateContentResponse{
 		Candidates:    []*genai.Candidate{candidate},
-		ModelVersion:  string(resp.Model),
+		ModelVersion:  resp.Model,
 		ResponseID:    resp.ID,
 		UsageMetadata: convertUsage(resp.Usage),
 	}, nil
@@ -107,7 +107,7 @@ func renderFailedResponse(resp *oairesponses.Response) error {
 }
 
 func buildCandidate(resp *oairesponses.Response) (*genai.Candidate, error) {
-	parts, err := convertOutputItems(string(resp.Model), resp.Output)
+	parts, err := convertOutputItems(resp.Model, resp.Output)
 	if err != nil {
 		return nil, err
 	}

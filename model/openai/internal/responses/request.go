@@ -53,14 +53,14 @@ func buildParamsFor(modelName string, req *model.LLMRequest, opts Options, fileI
 	}
 
 	params := oairesponses.ResponseNewParams{
-		Model: oaishared.ResponsesModel(modelName),
+		Model: modelName,
 		// Never stored: a conversation is resent whole on every request, so
 		// nothing needs the response kept, and an unstored request keeps no
 		// copy of what it carried beyond the provider's abuse-monitoring logs.
 		Store: param.NewOpt(false),
 	}
 	if req.Model != "" {
-		params.Model = oaishared.ResponsesModel(req.Model)
+		params.Model = req.Model
 	}
 
 	// Tools convert first: a function response can load only the tools this
@@ -72,7 +72,7 @@ func buildParamsFor(modelName string, req *model.LLMRequest, opts Options, fileI
 	declared, deferred := splitDeferredTools(req, tools)
 
 	contentOpts := contentOptions{
-		modelName:         string(params.Model),
+		modelName:         params.Model,
 		mediaResolution:   requestMediaResolution(req),
 		fileIDs:           fileIDs,
 		toolReferencesKey: opts.ToolReferencesResponseKey,
