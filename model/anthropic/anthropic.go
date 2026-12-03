@@ -198,6 +198,12 @@ func (m *anthropicModel) Name() string {
 	return string(m.name)
 }
 
+// Capabilities reports that Claude accepts a native output schema together
+// with tools in one request.
+func (m *anthropicModel) Capabilities() model.Capabilities {
+	return model.Capabilities{AcceptsOutputSchemaAndTools: true}
+}
+
 // GenerateContent calls the Anthropic model.
 func (m *anthropicModel) GenerateContent(ctx context.Context, req *model.LLMRequest, stream bool) iter.Seq2[*model.LLMResponse, error] {
 	m.maybeAppendUserContent(req)

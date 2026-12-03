@@ -33,6 +33,8 @@ type partialOnlyModel struct{}
 
 func (partialOnlyModel) Name() string { return "partial-only" }
 
+func (partialOnlyModel) Capabilities() model.Capabilities { return model.Capabilities{} }
+
 func (partialOnlyModel) GenerateContent(context.Context, *model.LLMRequest, bool) iter.Seq2[*model.LLMResponse, error] {
 	return func(yield func(*model.LLMResponse, error) bool) {
 		yield(&model.LLMResponse{

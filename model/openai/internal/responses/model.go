@@ -77,6 +77,12 @@ type Options struct {
 // one itself.
 func (m *Model) Name() string { return m.name }
 
+// Capabilities reports that the Responses API accepts a native output schema
+// together with tools in one request.
+func (m *Model) Capabilities() model.Capabilities {
+	return model.Capabilities{AcceptsOutputSchemaAndTools: true}
+}
+
 // GenerateContent converts a generic LLMRequest into an OpenAI-specific request,
 // then calls the OpenAI API.
 //
