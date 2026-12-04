@@ -22,7 +22,7 @@
 //
 // TODO: delete this package once model/openaimodel covers what it adds:
 // reasoning items carried across turns, efforts above high, store false,
-// usage that counts reasoning once and reports cache writes, caller-placed
+// usage that reports cache writes, caller-placed
 // prompt cache breakpoints, deferred tool loading, Files API document
 // references, MediaResolution mapped to detail, response schemas in tool
 // descriptions, typed in-stream errors, refusals as safety stops, unknown
