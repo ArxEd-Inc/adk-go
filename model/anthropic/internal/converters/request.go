@@ -95,11 +95,13 @@ func ContentsToMessages(contents []*genai.Content) ([]anthropic.MessageParam, er
 // PartCacheBreakpointMetadataKey — each ordinal indexing the concatenation of
 // every returned message's content blocks. Ordinals rather than
 // (message, block) pairs because the merge of same-role messages below moves
-// blocks between messages; the conversion is order-preserving and drops
-// nothing but parts that yield no block, and a merge only concatenates, so a
-// block's flat ordinal is fixed once its part is converted, save for the
-// tool-results-first reordering, which remaps the ordinals it moves. The
-// ordinals are nil when no part is marked.
+// blocks between messages. The conversion is order-preserving and drops
+// nothing but parts that yield no block, so a block's flat ordinal is fixed
+// once its part is converted, save for two steps that remap the ordinals they
+// change: the merge, which drops an earlier assistant turn's thinking when a
+// later one brings its own and puts thinking first, and the tool-results-first
+// reordering. A mark on a block the merge drops goes with it. The ordinals are
+// nil when no part is marked.
 func ContentsToMessagesWithMarkedBlocks(
 	contents []*genai.Content,
 	opts ContentsOptions,
@@ -135,7 +137,7 @@ func ContentsToMessagesWithMarkedBlocks(
 	}
 
 	// Merge consecutive messages with the same role (Anthropic requires alternating roles)
-	messages = mergeConsecutiveMessages(messages)
+	messages, markedBlockOrdinals = mergeConsecutiveMessages(messages, markedBlockOrdinals)
 	markedBlockOrdinals = moveToolResultsFirst(messages, markedBlockOrdinals)
 
 	return messages, markedBlockOrdinals, nil
@@ -692,29 +694,107 @@ func SystemInstructionToSystem(instruction *genai.Content) []anthropic.TextBlock
 	return blocks
 }
 
-// mergeConsecutiveMessages merges consecutive messages with the same role.
-// Anthropic requires strictly alternating user/assistant messages.
-func mergeConsecutiveMessages(messages []anthropic.MessageParam) []anthropic.MessageParam {
+// mergeConsecutiveMessages merges consecutive messages with the same role,
+// since Anthropic requires strictly alternating user/assistant messages, and
+// returns markedBlockOrdinals remapped to the merged messages, ascending.
+//
+// Merged assistant messages keep the thinking of one turn only: Claude rejects
+// an assistant message whose thinking blocks came from more than one response,
+// which two adjacent model turns that each thought would otherwise produce
+// (ADK re-asks after a thought-only answer, for one). When a later turn brings
+// thinking of its own, the earlier turns' thinking blocks are dropped, along
+// with any mark on them; when it brings none, as a turn that only calls a tool,
+// the earlier thinking stays. Thinking then goes ahead of the merged message's
+// other blocks, as Claude requires.
+func mergeConsecutiveMessages(messages []anthropic.MessageParam, markedBlockOrdinals []int) ([]anthropic.MessageParam, []int) {
 	if len(messages) <= 1 {
-		return messages
+		return messages, markedBlockOrdinals
 	}
 
 	var merged []anthropic.MessageParam
-	for i, msg := range messages {
-		if i == 0 {
+	// origins[i][j] is the flat ordinal, before merging, of block j of merged
+	// message i.
+	var origins [][]int
+	blockCount := 0
+	for _, msg := range messages {
+		from := make([]int, len(msg.Content))
+		for j := range from {
+			from[j] = blockCount + j
+		}
+		blockCount += len(msg.Content)
+
+		if len(merged) == 0 || merged[len(merged)-1].Role != msg.Role {
 			merged = append(merged, msg)
+			origins = append(origins, from)
 			continue
 		}
 
-		last := &merged[len(merged)-1]
-		if last.Role == msg.Role {
-			// Merge content blocks
-			last.Content = append(last.Content, msg.Content...)
-		} else {
-			merged = append(merged, msg)
+		last, lastFrom := merged[len(merged)-1].Content, origins[len(origins)-1]
+		assistant := msg.Role == anthropic.MessageParamRoleAssistant
+		if assistant && slices.ContainsFunc(msg.Content, isThinkingBlock) {
+			var keptBlocks []anthropic.ContentBlockParamUnion
+			var keptFrom []int
+			for j, block := range last {
+				if !isThinkingBlock(block) {
+					keptBlocks = append(keptBlocks, block)
+					keptFrom = append(keptFrom, lastFrom[j])
+				}
+			}
+			last, lastFrom = keptBlocks, keptFrom
+		}
+		last = append(slices.Clip(last), msg.Content...)
+		lastFrom = append(slices.Clip(lastFrom), from...)
+		if assistant {
+			last, lastFrom = thinkingFirst(last, lastFrom)
+		}
+		merged[len(merged)-1].Content, origins[len(origins)-1] = last, lastFrom
+	}
+
+	if markedBlockOrdinals == nil {
+		return merged, nil
+	}
+	newOrdinals := make([]int, blockCount)
+	for i := range newOrdinals {
+		newOrdinals[i] = -1
+	}
+	position := 0
+	for _, from := range origins {
+		for _, ordinal := range from {
+			newOrdinals[ordinal] = position
+			position++
 		}
 	}
-	return merged
+	var remapped []int
+	for _, ordinal := range markedBlockOrdinals {
+		if ordinal >= 0 && ordinal < blockCount && newOrdinals[ordinal] >= 0 {
+			remapped = append(remapped, newOrdinals[ordinal])
+		}
+	}
+	slices.Sort(remapped)
+	return merged, remapped
+}
+
+// isThinkingBlock reports whether block is a thinking or redacted_thinking
+// block.
+func isThinkingBlock(block anthropic.ContentBlockParamUnion) bool {
+	return block.OfThinking != nil || block.OfRedactedThinking != nil
+}
+
+// thinkingFirst moves an assistant message's thinking blocks ahead of its other
+// blocks, keeping the order within each group, and moves each block's origin
+// with it.
+func thinkingFirst(blocks []anthropic.ContentBlockParamUnion, from []int) ([]anthropic.ContentBlockParamUnion, []int) {
+	orderedBlocks := make([]anthropic.ContentBlockParamUnion, 0, len(blocks))
+	orderedFrom := make([]int, 0, len(from))
+	for _, thinking := range []bool{true, false} {
+		for j, block := range blocks {
+			if isThinkingBlock(block) == thinking {
+				orderedBlocks = append(orderedBlocks, block)
+				orderedFrom = append(orderedFrom, from[j])
+			}
+		}
+	}
+	return orderedBlocks, orderedFrom
 }
 
 // toolUseIDPattern is Anthropic's accepted shape for tool_use / tool_result IDs.

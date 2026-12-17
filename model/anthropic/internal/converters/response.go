@@ -46,10 +46,11 @@ const (
 )
 
 // redactedThinkingMarker prefixes an Anthropic redacted_thinking block's encrypted Data when it is carried back in a
-// genai.Part's ThoughtSignature. ThoughtSignature is the only opaque per-Part field that survives the Vertex AI
-// session backend (PartMetadata is dropped there), so it doubles as the carrier for redacted thinking; the marker lets
-// partToContentBlocks distinguish a carried redacted block from a normal thinking signature. It is deliberately
-// distinctive so a real (base64-decoded) Anthropic signature cannot collide with it.
+// genai.Part's ThoughtSignature. ThoughtSignature is the opaque per-Part field every session backend stores with the
+// part itself (the Vertex AI backend keeps PartMetadata only by storing the whole event, which it does since v2.10.0),
+// so it doubles as the carrier for redacted thinking; the marker lets partToContentBlocks distinguish a carried
+// redacted block from a normal thinking signature. It is deliberately distinctive so a real (base64-decoded)
+// Anthropic signature cannot collide with it.
 var redactedThinkingMarker = []byte("\x00adk-anthropic-redacted-thinking\x00")
 
 // encodeRedactedThinking packs a redacted_thinking block's Data behind redactedThinkingMarker for storage in a
