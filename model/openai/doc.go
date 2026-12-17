@@ -26,8 +26,9 @@
 // prompt cache breakpoints, deferred tool loading, Files API document
 // references, MediaResolution mapped to detail, response schemas in tool
 // descriptions, typed in-stream errors, refusals as safety stops, unknown
-// output items skipped, every request streamed, and every thought marked for
-// other providers' packages. Each upstream tag pass checks this list and ports
+// output items skipped, every request streamed, every thought marked for
+// other providers' packages, a stream that closes before its terminal event
+// reported as an error, and a bound on a stream's silence. Each upstream tag pass checks this list and ports
 // openaimodel's fixes worth having.
 //
 // It implements the model.LLM interface against POST /v1/responses.
@@ -79,8 +80,20 @@
 // request holds one silent HTTP response open for as long as the model takes,
 // which at a high reasoning effort can outlast the idle timeouts between caller
 // and API. A caller that does not stream receives only the stream's final,
-// aggregated response, or an error wrapping [ErrEmptyResponse] when the stream
-// ends without one.
+// aggregated response, or the error that ended the stream in its place.
+//
+// A stream ends with its final response only once the server sends the event
+// that ends a turn, "response.completed" or "response.incomplete". One that
+// closes before it, cleanly or not, ends with an error: [ErrStreamClosedEarly]
+// for a clean close, in place of the turn it would have closed, since what
+// streamed by then is a turn cut off and an empty stream is no turn at all.
+// With [Config.StreamIdleTimeout] set, a stream that delivers no event for
+// that long is canceled and ends with [ErrStreamIdle]. Both errors name how
+// many events arrived and the type of the last. A terminal event that arrives
+// but does not decode still ends the stream: with a final response whose finish
+// reason is unspecified when anything else streamed, and otherwise with nothing
+// for a streaming caller and an error wrapping [ErrEmptyResponse] for one that
+// does not stream.
 //
 // MediaResolution, the request's or a media part's own, sets the detail its
 // images and files are sent at: high for high, low for low, auto otherwise.

@@ -71,6 +71,11 @@ type Options struct {
 	// FilesIdentity distinguishes the API key and base URL uploads are made
 	// with, so models of different projects never share a file ID.
 	FilesIdentity string
+
+	// StreamIdleTimeout, when positive, cancels a stream that delivers no
+	// event for that long, and ends it with an error wrapping
+	// shared.ErrStreamIdle. Zero sets no bound.
+	StreamIdleTimeout time.Duration
 }
 
 // Name returns the model name a request is sent with when it does not name
@@ -161,6 +166,7 @@ func (m *Model) generateStream(ctx context.Context, params oairesponses.Response
 		// Shadowed for the same reason as in generate: reassigning the captured
 		// ctx would poison a second range with the first one's cancellation.
 		ctx := ctx
+		callerCtx := ctx
 		// Bounds the whole stream rather than its first byte, the caller's time
 		// in the range body included, so a slow consumer can exhaust its own
 		// deadline while the provider keeps up.
@@ -169,16 +175,58 @@ func (m *Model) generateStream(ctx context.Context, params oairesponses.Response
 			ctx, cancel = context.WithTimeout(ctx, timeout)
 			defer cancel()
 		}
+		// The idle bound, unlike the timeout above, counts only time spent
+		// waiting on the server: armed before the request goes out, so the wait
+		// for the response headers and the first event counts, and stopped
+		// while the caller handles each response. A stream kept open by SSE
+		// comments alone is still caught, since the decoder skips them inside
+		// Next.
+		var idleTimer *time.Timer
+		if idle := m.opts.StreamIdleTimeout; idle > 0 {
+			var cancel context.CancelCauseFunc
+			ctx, cancel = context.WithCancelCause(ctx)
+			defer cancel(nil)
+			idleTimer = time.AfterFunc(idle, func() { cancel(shared.ErrStreamIdle) })
+			defer idleTimer.Stop()
+		}
 		stream := m.client.Responses.NewStreaming(ctx, params)
 		defer func() { _ = stream.Close() }()
+
+		waitedBefore := false
+		nextEvent := func() bool {
+			if idleTimer == nil {
+				return stream.Next()
+			}
+			if waitedBefore {
+				idleTimer.Reset(m.opts.StreamIdleTimeout)
+			}
+			waitedBefore = true
+			more := stream.Next()
+			// A timer firing between Next returning and this Stop has already
+			// canceled the stream, which then reads as idle: it was silent for
+			// the whole bound.
+			idleTimer.Stop()
+			return more
+		}
 
 		aggregator := llminternal.NewStreamingResponseAggregator()
 		translator := newStreamTranslator()
 
 		var term terminalEvent
+		// What a stream that ends badly reports of how far it got: whether
+		// the server sent the event that ends every turn, whatever its payload
+		// held, how many events it sent, and the type of the last.
+		var terminalArrived bool
+		var events int
+		var lastEventType string
 
-		for stream.Next() {
+		for nextEvent() {
 			event := stream.Current()
+			events++
+			lastEventType = event.Type
+			if event.Type == responseCompleted || event.Type == responseIncomplete {
+				terminalArrived = true
+			}
 			// First terminal object wins: a later one, or a stray
 			// "response.created", would relabel a truncated turn a clean stop.
 			// An event whose response never decoded is not one of those, hence
@@ -223,6 +271,12 @@ func (m *Model) generateStream(ctx context.Context, params oairesponses.Response
 			}
 		}
 		if err := stream.Err(); err != nil {
+			if errors.Is(context.Cause(ctx), shared.ErrStreamIdle) && callerCtx.Err() == nil {
+				// The stream's own context error would read as the caller's
+				// cancellation to a caller that checks for one.
+				yield(nil, fmt.Errorf("%w (%s)", shared.ErrStreamIdle, streamProgress(events, lastEventType)))
+				return
+			}
 			yield(nil, err)
 			return
 		}
@@ -233,6 +287,16 @@ func (m *Model) generateStream(ctx context.Context, params oairesponses.Response
 		// already yielded stay yielded.
 		if term.resp != nil && reportsFailure(term.resp) {
 			yield(nil, failedResponseError(term.resp))
+			return
+		}
+		if !terminalArrived {
+			// The connection closed cleanly before the server said the turn
+			// ended, which openai-go reports as the end of the stream. What
+			// streamed is a turn cut off, not a finished one, and nothing
+			// streamed at all is no turn: either way the call failed, and a
+			// caller retrying failed calls should see it. Deltas already
+			// yielded stay yielded.
+			yield(nil, fmt.Errorf("%w (%s)", shared.ErrStreamClosedEarly, streamProgress(events, lastEventType)))
 			return
 		}
 
@@ -328,6 +392,19 @@ func (m *Model) generateStream(ctx context.Context, params oairesponses.Response
 		}
 		yield(final, nil)
 	}
+}
+
+// streamProgress describes how far a stream got before it ended badly, for the
+// error that reports it: the number of events it delivered and the type of the
+// last.
+func streamProgress(events int, lastEventType string) string {
+	switch events {
+	case 0:
+		return "no events"
+	case 1:
+		return fmt.Sprintf("1 event, %q", lastEventType)
+	}
+	return fmt.Sprintf("%d events, last %q", events, lastEventType)
 }
 
 // terminalEvent is what the stream's terminal event said, as distinct from what
@@ -591,8 +668,10 @@ func finalizeStreamResponse(final *model.LLMResponse, term terminalEvent) {
 		final.ModelVersion = term.resp.Model
 	}
 	if !term.seen {
-		// The model never said why it stopped, and finishReason would read that
-		// silence as a clean stop. Usage is left alone for the same reason: only
+		// A terminal event arrived but its response did not decode (a stream
+		// with no terminal event fails before this point), so the model never
+		// said why it stopped, and finishReason would read that silence as a
+		// clean stop. Usage is left alone for the same reason: at most
 		// "response.created" is in hand and its counts are zero, which would
 		// report a turn that did real work as having cost nothing.
 		final.FinishReason = genai.FinishReasonUnspecified

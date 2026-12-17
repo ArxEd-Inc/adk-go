@@ -73,7 +73,8 @@ func TestNonStreamingCallerGetsTheStreamsFinalResponse(t *testing.T) {
 }
 
 func TestNonStreamingCallerIsToldWhenTheStreamSaysNothing(t *testing.T) {
-	// A JSON body to a streamed request decodes as no events at all.
+	// A JSON body to a streamed request decodes as no events at all, a stream
+	// that closed before its terminal event.
 	server := newLoopbackServer(t, writeCompleted)
 	llm, err := NewModel(t.Context(), "gpt-test", &Config{APIKey: "test", BaseURL: server.URL + "/v1", HTTPClient: server.Client()})
 	if err != nil {
@@ -86,7 +87,7 @@ func TestNonStreamingCallerIsToldWhenTheStreamSaysNothing(t *testing.T) {
 		}
 		gotErr = err
 	}
-	if !errors.Is(gotErr, ErrEmptyResponse) {
-		t.Errorf("err = %v, want %v", gotErr, ErrEmptyResponse)
+	if !errors.Is(gotErr, ErrStreamClosedEarly) {
+		t.Errorf("err = %v, want %v", gotErr, ErrStreamClosedEarly)
 	}
 }

@@ -91,4 +91,11 @@ var (
 	ErrFunctionCallArgs = errors.New("openai: parse function call args")
 	// ErrNoTextOrToolContent is returned when the response output does not contain text or tool content.
 	ErrNoTextOrToolContent = errors.New("openai: response output did not contain text or tool content")
+	// ErrStreamClosedEarly is returned when a stream ends without an error
+	// before its terminal event ("response.completed" or
+	// "response.incomplete"), in place of the turn it would have closed.
+	ErrStreamClosedEarly = errors.New("openai: the stream closed before its terminal event")
+	// ErrStreamIdle is returned when a stream delivers no event within
+	// Options.StreamIdleTimeout and is canceled for it.
+	ErrStreamIdle = errors.New("openai: no stream event within the idle timeout")
 )

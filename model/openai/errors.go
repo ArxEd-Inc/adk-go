@@ -86,6 +86,17 @@ var (
 	// 200, and both a blocking call and a stream report it in place of the
 	// output that would otherwise have read as a turn.
 	ErrResponseFailed = shared.ErrResponseFailed
+	// ErrStreamClosedEarly is returned when a stream ends without an error
+	// before its terminal event ("response.completed" or
+	// "response.incomplete"), in place of the turn it would have closed: a
+	// streaming caller has the partial responses that arrived, and no final
+	// one. The error names how many events arrived and the type of the last.
+	ErrStreamClosedEarly = shared.ErrStreamClosedEarly
+	// ErrStreamIdle is returned when a stream delivers no event within
+	// Config.StreamIdleTimeout and is canceled for it, rather than the
+	// context error the cancellation leaves behind. The error names how many
+	// events arrived and the type of the last.
+	ErrStreamIdle = shared.ErrStreamIdle
 )
 
 // ServerError is a failure the server reported after answering HTTP 200: an

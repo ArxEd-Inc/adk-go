@@ -436,22 +436,6 @@ func TestModel_GenerateStream_TurnComplete(t *testing.T) {
 			wantText:         "hello",
 		},
 		{
-			// The model never said why it stopped, so report it as unknown
-			// rather than invent a clean stop.
-			name:             "stream ends without a terminal response",
-			events:           []string{evCreated, evDelta1, evDelta2},
-			wantFinishReason: genai.FinishReasonUnspecified,
-			wantModelVersion: "stream-model",
-			wantText:         "hello",
-		},
-		{
-			// No response object at all, so no model name to read off one.
-			name:             "no response object at all",
-			events:           []string{evDelta1, evDelta2},
-			wantFinishReason: genai.FinishReasonUnspecified,
-			wantText:         "hello",
-		},
-		{
 			// A provider that batches its output streams no deltas at all.
 			name:             "output batched onto the terminal event",
 			events:           []string{evCreated, evCompleted},
@@ -525,6 +509,58 @@ func TestModel_GenerateStream_TurnComplete(t *testing.T) {
 			}
 			if text := allText(final.Content); text != tc.wantText {
 				t.Errorf("final text = %q, want %q", text, tc.wantText)
+			}
+		})
+	}
+}
+
+// TestModel_GenerateStream_ClosedBeforeTerminalEvent pins that a stream which
+// closes cleanly before the event that ends a turn fails, rather than passing
+// what streamed off as a finished turn: the deltas that arrived stay yielded as
+// partials, no response closes the turn, and the error says how far the stream
+// got.
+func TestModel_GenerateStream_ClosedBeforeTerminalEvent(t *testing.T) {
+	tests := []struct {
+		name         string
+		events       []string
+		wantText     string
+		wantProgress string
+	}{
+		{
+			name:         "after deltas",
+			events:       []string{evCreated, evDelta1, evDelta2},
+			wantText:     "hello",
+			wantProgress: `(3 events, last "response.output_text.delta")`,
+		},
+		{
+			name:         "no response object at all",
+			events:       []string{evDelta1, evDelta2},
+			wantText:     "hello",
+			wantProgress: `(2 events, last "response.output_text.delta")`,
+		},
+		{
+			name:         "no events at all",
+			wantProgress: "(no events)",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := runStream(t, tc.events...)
+			if !errors.Is(err, shared.ErrStreamClosedEarly) {
+				t.Fatalf("GenerateContent() stream err = %v, want %v", err, shared.ErrStreamClosedEarly)
+			}
+			if !strings.Contains(err.Error(), tc.wantProgress) {
+				t.Errorf("err = %q, want it to report %s", err, tc.wantProgress)
+			}
+			var text string
+			for i, resp := range got {
+				if !resp.Partial || resp.TurnComplete {
+					t.Errorf("response %d Partial, TurnComplete = %v, %v, want true, false", i, resp.Partial, resp.TurnComplete)
+				}
+				text += allText(resp.Content)
+			}
+			if text != tc.wantText {
+				t.Errorf("partial text = %q, want %q", text, tc.wantText)
 			}
 		})
 	}
@@ -884,13 +920,13 @@ func TestModel_GenerateStream_EmptyAggregateUsesTerminalEvent(t *testing.T) {
 }
 
 // TestModel_GenerateStream_CreatedOnly pins what a stream that announces a
-// response and then produces nothing yields: no turn at all. Blocking fails
-// with shared.ErrNoOutputItems on the same body, an asymmetry this test records rather
-// than endorses.
+// response and then closes yields: no turn, and an error wrapping
+// shared.ErrStreamClosedEarly, so a caller can tell it from a turn the model
+// finished. Blocking fails on the same body too, with shared.ErrNoOutputItems.
 func TestModel_GenerateStream_CreatedOnly(t *testing.T) {
 	got, err := runStream(t, evCreated)
-	if err != nil {
-		t.Fatalf("GenerateContent() stream err = %v", err)
+	if !errors.Is(err, shared.ErrStreamClosedEarly) {
+		t.Errorf("streaming err = %v, want %v", err, shared.ErrStreamClosedEarly)
 	}
 	if len(got) != 0 {
 		t.Errorf("stream emitted %d responses, want none", len(got))
@@ -2245,15 +2281,24 @@ func TestModel_GenerateStream_UnusableCompletedContent(t *testing.T) {
 }
 
 // TestModel_GenerateStream_TruncatedLeavesUsageUnset pins that a stream cut off
-// before its terminal event reports no usage rather than zero usage, which would
-// understate a turn that did real work.
+// before its terminal event reports no usage rather than the zero usage
+// "response.created" carries, which would understate a turn that did real
+// work: it ends with shared.ErrStreamClosedEarly and no final response at all.
+// A terminal event without a response object, the one way left for a turn to
+// close with no usage to report, is pinned by
+// TestModel_GenerateStream_TerminalEventWithoutResponse.
 func TestModel_GenerateStream_TruncatedLeavesUsageUnset(t *testing.T) {
 	got, err := runStream(t, evCreated, evDelta1, evDelta2)
-	if err != nil {
-		t.Fatalf("GenerateContent() stream err = %v", err)
+	if !errors.Is(err, shared.ErrStreamClosedEarly) {
+		t.Errorf("GenerateContent() stream err = %v, want %v", err, shared.ErrStreamClosedEarly)
 	}
-	if final := assertTurnShape(t, got); final.UsageMetadata != nil {
-		t.Errorf("final UsageMetadata = %+v, want nil", final.UsageMetadata)
+	for i, resp := range got {
+		if !resp.Partial {
+			t.Errorf("response %d is final, want only partials", i)
+		}
+		if resp.UsageMetadata != nil {
+			t.Errorf("response %d UsageMetadata = %+v, want nil", i, resp.UsageMetadata)
+		}
 	}
 }
 
@@ -2516,12 +2561,18 @@ type testClientConfig struct {
 // newTestModel builds a Model from cfg. NewModel's own option handling is
 // tested in package openai, through the constructor callers use.
 func newTestModel(modelName string, cfg *testClientConfig) model.LLM {
+	return newTestModelWithOptions(modelName, cfg, Options{})
+}
+
+// newTestModelWithOptions is newTestModel for a test that sets model-wide
+// options.
+func newTestModelWithOptions(modelName string, cfg *testClientConfig, modelOpts Options) model.LLM {
 	opts := []option.RequestOption{option.WithAPIKey(cfg.APIKey), option.WithBaseURL(cfg.BaseURL), blockingAsStream}
 	if cfg.HTTPClient != nil {
 		opts = append(opts, option.WithHTTPClient(cfg.HTTPClient))
 	}
 	client := openai.NewClient(opts...)
-	m, err := New(&client, modelName, Options{})
+	m, err := New(&client, modelName, modelOpts)
 	if err != nil {
 		panic(err)
 	}
