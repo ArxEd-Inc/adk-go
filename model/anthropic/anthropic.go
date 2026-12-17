@@ -30,6 +30,7 @@ import (
 	"golang.org/x/oauth2/google"
 	"google.golang.org/genai"
 
+	adkconverters "google.golang.org/adk/v2/internal/llminternal/converters"
 	"google.golang.org/adk/v2/model"
 	"google.golang.org/adk/v2/model/anthropic/internal/converters"
 )
@@ -557,7 +558,10 @@ func enforceStrictObjectSchema(node any) {
 }
 
 // maybeAppendUserContent ensures the conversation ends with a user message.
-// Anthropic requires strictly alternating user/assistant turns.
+// Anthropic requires strictly alternating user/assistant turns. After a model
+// turn it appends ADK's continuation turn, which ADK's flow added itself until
+// v2.10.0 moved it into the model packages; it is appended before conversion,
+// where the flow put it, so the request's cache breakpoints fall as they did.
 func (m *anthropicModel) maybeAppendUserContent(req *model.LLMRequest) {
 	if len(req.Contents) == 0 {
 		req.Contents = append(req.Contents,
@@ -567,6 +571,6 @@ func (m *anthropicModel) maybeAppendUserContent(req *model.LLMRequest) {
 
 	if last := req.Contents[len(req.Contents)-1]; last != nil && last.Role != "user" {
 		req.Contents = append(req.Contents,
-			genai.NewContentFromText("Continue processing previous requests as instructed.", "user"))
+			genai.NewContentFromText(adkconverters.ContinuationPrompt, "user"))
 	}
 }

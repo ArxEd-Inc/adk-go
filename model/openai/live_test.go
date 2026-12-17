@@ -21,6 +21,7 @@ import (
 	"image/color"
 	"image/png"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -41,9 +42,10 @@ func (deferredEntry) DeferLoading() bool { return true }
 // image and a PDF sent by file reference with a breakpoint after them, a system instruction with
 // a breakpoint of its own, reasoning carried across tool calls, and a deferred
 // tool loaded by a function response, each request carrying the agent-name
-// label the agent flow adds. It costs a few cents, so it runs only
-// when both OPENAI_API_KEY and OPENAI_LIVE_TEST_MODEL are set; the second
-// names the model to run against.
+// label the agent flow adds, and a request whose history ends on the model's
+// own answer, sent with the continuation turn after it. It costs a few cents,
+// so it runs only when both OPENAI_API_KEY and OPENAI_LIVE_TEST_MODEL are set;
+// the second names the model to run against.
 func TestLive(t *testing.T) {
 	apiKey, modelName := os.Getenv("OPENAI_API_KEY"), os.Getenv("OPENAI_LIVE_TEST_MODEL")
 	if apiKey == "" || modelName == "" {
@@ -100,6 +102,10 @@ func TestLive(t *testing.T) {
 	if turn3.UsageMetadata == nil || turn3.UsageMetadata.CachedContentTokenCount == 0 {
 		t.Errorf("turn 3 read nothing from cache: %+v", turn3.UsageMetadata)
 	}
+
+	// Turn 4: the history ends on the model's own answer, so the request goes
+	// out with the continuation turn after it, which the API has to accept.
+	liveTurn(t, llm, append(slices.Clip(contents), turn3.Content), "")
 
 	// The same first turn through a model with another identity uploads the
 	// PDF again under a new file ID; the prefix cached above should still be

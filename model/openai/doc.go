@@ -82,6 +82,13 @@
 // aggregated response, or an error wrapping [ErrEmptyResponse] when the stream
 // ends without one.
 //
+// A request whose contents end on a turn other than the user's goes out with
+// one more user message, ADK's continuation prompt, which ADK's flow added
+// itself until v2.10.0 moved it into the model packages. It is decided on the
+// last content's role, so it also follows a model turn whose only part is
+// reasoning this package drops. A request whose own contents send nothing
+// fails with [ErrNoContents] rather than going out as that message alone.
+//
 // MediaResolution, the request's or a media part's own, sets the detail its
 // images and files are sent at: high for high, low for low, auto otherwise.
 //

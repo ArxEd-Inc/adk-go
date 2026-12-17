@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"slices"
 	"time"
 
 	"github.com/openai/openai-go/v3"
@@ -96,6 +97,7 @@ func (m *Model) GenerateContent(ctx context.Context, req *model.LLMRequest, stre
 	if req == nil {
 		return shared.SingleErrorSequence(shared.ErrRequestNil)
 	}
+	sent := withContinuation(req)
 	return func(yield func(*model.LLMResponse, error) bool) {
 		answered := false
 		for attempt := 0; ; attempt++ {
@@ -105,6 +107,12 @@ func (m *Model) GenerateContent(ctx context.Context, req *model.LLMRequest, stre
 				return
 			}
 			params, err := buildParamsFor(m.name, req, m.opts, fileIDs)
+			if err == nil && sent != req {
+				// The request is converted as it came first, so one whose own
+				// contents send nothing still fails rather than going out as
+				// the continuation alone.
+				params, err = buildParamsFor(m.name, sent, m.opts, fileIDs)
+			}
 			if err != nil {
 				yield(nil, fmt.Errorf("%w: %w", shared.ErrRequestConversion, err))
 				return
@@ -137,6 +145,30 @@ func (m *Model) GenerateContent(ctx context.Context, req *model.LLMRequest, stre
 			yield(nil, fmt.Errorf("%w: the stream ended without a response", shared.ErrEmptyResponse))
 		}
 	}
+}
+
+// withContinuation returns req when its contents are empty or end on a user
+// turn, and otherwise a copy of req whose contents end with a user turn of
+// converters.ContinuationPrompt, so that a history ending on the model's own
+// turn still asks the model for more. The caller's request and its contents
+// are left unchanged.
+//
+// The turn is decided on the last content's role, as ADK's contents processor
+// decided it when it added this turn itself, before v2.10.0 moved it into the
+// model packages. Upstream's openaimodel decides on the converted input
+// instead, which sends no turn after a model turn whose only part is
+// reasoning this package drops; this package keeps the turn there.
+func withContinuation(req *model.LLMRequest) *model.LLMRequest {
+	n := len(req.Contents)
+	if n == 0 {
+		return req
+	}
+	if last := req.Contents[n-1]; last == nil || last.Role == string(genai.RoleUser) {
+		return req
+	}
+	continued := *req
+	continued.Contents = append(slices.Clip(req.Contents), genai.NewContentFromText(converters.ContinuationPrompt, genai.RoleUser))
+	return &continued
 }
 
 // resolveFiles returns the request's Files API references, or nil when the
