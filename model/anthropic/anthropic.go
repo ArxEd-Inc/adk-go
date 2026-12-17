@@ -41,6 +41,12 @@ const defaultMaxTokens = 16384
 // so callers should treat errors wrapping it as permanent rather than retrying.
 var ErrRequestConversion = errors.New("failed to convert request")
 
+// ErrStreamClosedEarly is returned when a stream ends without an error before its message_stop event, the event the
+// Messages API ends every message with, in place of the message it would have closed: what arrived by then is a
+// message cut off, not a finished one, and a caller retrying failed calls should see it as a failure. A streaming
+// caller keeps the partial responses that arrived. The error names how many events arrived and the type of the last.
+var ErrStreamClosedEarly = errors.New("anthropic: the stream closed before its message_stop event")
+
 // cloudPlatformScope is the OAuth scope Vertex AI requires, passed explicitly when loading Application
 // Default Credentials. Without an explicit scope, credentials that mint tokens by service-account
 // impersonation request an empty scope set, which the IAM Credentials API rejects with HTTP 400.
@@ -251,9 +257,11 @@ func (m *anthropicModel) generateOnce(ctx context.Context, req *model.LLMRequest
 	message := anthropicsdk.Message{}
 	messageStartCallback, _ := MessageStartCallbackFromContext(ctx)
 	received := false
+	var progress streamProgress
 	for stream.Next() {
 		received = true
 		event := stream.Current()
+		progress.observe(event)
 		repairAccumulatedToolInput(&message, event)
 		if err := toolInputErrorAtStop(&message, event); err != nil {
 			return nil, received, fmt.Errorf("failed to accumulate message: %w", err)
@@ -275,6 +283,9 @@ func (m *anthropicModel) generateOnce(ctx context.Context, req *model.LLMRequest
 	if err := stream.Err(); err != nil {
 		return nil, received, fmt.Errorf("failed to call model: %w", err)
 	}
+	if !progress.stopped {
+		return nil, received, progress.closedEarlyError()
+	}
 
 	resp, err := converters.MessageToLLMResponse(&message, toolKeyAliases)
 	if err != nil {
@@ -285,6 +296,34 @@ func (m *anthropicModel) generateOnce(ctx context.Context, req *model.LLMRequest
 	// the final response yielded by generateStream.
 	resp.TurnComplete = true
 	return resp, received, nil
+}
+
+// streamProgress records how far a Messages stream got: whether its message_stop event arrived, how many events
+// arrived, and the type of the last.
+type streamProgress struct {
+	stopped       bool
+	events        int
+	lastEventType string
+}
+
+// observe records the given event.
+func (p *streamProgress) observe(event anthropicsdk.MessageStreamEventUnion) {
+	p.events++
+	p.lastEventType = event.Type
+	if event.Type == "message_stop" {
+		p.stopped = true
+	}
+}
+
+// closedEarlyError returns ErrStreamClosedEarly, wrapped with how far the stream got.
+func (p *streamProgress) closedEarlyError() error {
+	switch p.events {
+	case 0:
+		return fmt.Errorf("%w (no events)", ErrStreamClosedEarly)
+	case 1:
+		return fmt.Errorf("%w (1 event, %q)", ErrStreamClosedEarly, p.lastEventType)
+	}
+	return fmt.Errorf("%w (%d events, last %q)", ErrStreamClosedEarly, p.events, p.lastEventType)
 }
 
 // resolveFiles returns the request's Files API references (see FilesConfig),
@@ -348,10 +387,12 @@ func (m *anthropicModel) generateStreamOnce(
 	message := anthropicsdk.Message{}
 	messageStartCallback, _ := MessageStartCallbackFromContext(ctx)
 	received := false
+	var progress streamProgress
 
 	for stream.Next() {
 		received = true
 		event := stream.Current()
+		progress.observe(event)
 
 		// Accumulate the message
 		repairAccumulatedToolInput(&message, event)
@@ -391,6 +432,11 @@ func (m *anthropicModel) generateStreamOnce(
 
 	if err := stream.Err(); err != nil {
 		return received, fmt.Errorf("stream error: %w", err)
+	}
+	if !progress.stopped {
+		// Returned rather than yielded, like the failures above, so generateStream yields it. The partial
+		// responses already yielded stay yielded.
+		return received, progress.closedEarlyError()
 	}
 
 	// Yield the final complete response
