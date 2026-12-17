@@ -352,14 +352,15 @@ func TestModel_GenerateStream_IdleBound(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), caseDeadline)
 		defer cancel()
 		events := []string{evCreated}
-		for range 4 {
+		for range 14 {
 			events = append(events, evDelta1, evDelta2)
 		}
 		events = append(events, evCompleted)
-		// Ten gaps of 30ms: the stream runs twice the bound, each gap a fifth
-		// of it.
-		server := newPacedServer(t, 30*time.Millisecond, false, events...)
-		got, err := streamWithIdleBound(ctx, server, 150*time.Millisecond, func(*model.LLMResponse) {})
+		// Twenty-nine gaps of 25ms: the stream outlasts the bound by half
+		// again, and each gap is a twentieth of it, a margin a slow machine
+		// does not use up.
+		server := newPacedServer(t, 25*time.Millisecond, false, events...)
+		got, err := streamWithIdleBound(ctx, server, 500*time.Millisecond, func(*model.LLMResponse) {})
 		if err != nil {
 			t.Fatalf("err = %v, want none", err)
 		}
@@ -371,10 +372,12 @@ func TestModel_GenerateStream_IdleBound(t *testing.T) {
 	t.Run("a slow consumer does not trip the bound", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), caseDeadline)
 		defer cancel()
+		// Gaps of a twelfth of the bound, so only the consumer's time, more
+		// than twice the bound per partial, could trip it.
 		server := newPacedServer(t, 20*time.Millisecond, false, evCreated, evDelta1, evDelta2, evCompleted)
-		got, err := streamWithIdleBound(ctx, server, 50*time.Millisecond, func(resp *model.LLMResponse) {
+		got, err := streamWithIdleBound(ctx, server, 250*time.Millisecond, func(resp *model.LLMResponse) {
 			if resp.Partial {
-				time.Sleep(200 * time.Millisecond)
+				time.Sleep(600 * time.Millisecond)
 			}
 		})
 		if err != nil {
