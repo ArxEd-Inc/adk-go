@@ -196,7 +196,7 @@ func TestContentsRequestProcessor_Compaction(t *testing.T) {
 				}
 			}
 
-			if diff := cmp.Diff(wantWithContinuation(tc.want), req.Contents); diff != "" {
+			if diff := cmp.Diff(tc.want, req.Contents); diff != "" {
 				t.Errorf("LLMRequest contents mismatch (-want +got):\n%s", diff)
 			}
 		})
@@ -314,10 +314,10 @@ func TestContentsRequestProcessor_CompactionIgnoredWhenNotConfigured(t *testing.
 	}
 
 	// The real turns survive and the planted content never reaches the model.
-	want := wantWithContinuation([]*genai.Content{
+	want := []*genai.Content{
 		genai.NewContentFromText("q1", "user"),
 		genai.NewContentFromText("a1", "model"),
-	})
+	}
 	if diff := cmp.Diff(want, req.Contents); diff != "" {
 		t.Errorf("LLMRequest contents mismatch (-want +got):\n%s", diff)
 	}
@@ -361,10 +361,10 @@ func TestContentsRequestProcessor_CompactionFromAnotherAgent(t *testing.T) {
 		}
 	}
 
-	want := wantWithContinuation([]*genai.Content{
+	want := []*genai.Content{
 		genai.NewContentFromText("Earlier: one exchange.", "model"),
 		genai.NewContentFromText("q2", "user"),
-	})
+	}
 	if diff := cmp.Diff(want, req.Contents); diff != "" {
 		t.Errorf("LLMRequest contents mismatch (-want +got):\n%s", diff)
 	}
