@@ -18,12 +18,20 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/openai/openai-go/v3"
 	oairesponses "github.com/openai/openai-go/v3/responses"
 	"google.golang.org/genai"
 
 	"google.golang.org/adk/v2/internal/llminternal"
+	"google.golang.org/adk/v2/model"
 
 	"google.golang.org/adk/v2/model/openai/internal/shared"
 )
@@ -227,4 +235,169 @@ func TestModel_GenerateStream_CapStopWithNothingIsATruncatedTurn(t *testing.T) {
 		final.ErrorCode != string(genai.FinishReasonMaxTokens) {
 		t.Errorf("final = %+v, want MAX_TOKENS, complete, with MAX_TOKENS as its error code", final)
 	}
+}
+
+// newPacedServer serves the given events as a stream, writing each after
+// spacing (the first at once) and flushing it, then either ends the stream or,
+// with hold set, keeps the connection open and silent until the client leaves
+// or the test ends.
+func newPacedServer(t *testing.T, spacing time.Duration, hold bool, events ...string) *httptest.Server {
+	t.Helper()
+	released := make(chan struct{})
+	server := newLoopbackServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The server notices a client leaving only once the request body has
+		// been read.
+		_, _ = io.Copy(io.Discard, r.Body)
+		flusher, _ := w.(http.Flusher)
+		for i, evt := range events {
+			if i == 0 {
+				w.Header().Set("Content-Type", "text/event-stream")
+			} else {
+				select {
+				case <-time.After(spacing):
+				case <-r.Context().Done():
+					return
+				}
+			}
+			_, _ = fmt.Fprintf(w, "data: %s\n\n", evt)
+			flusher.Flush()
+		}
+		if hold {
+			select {
+			case <-r.Context().Done():
+			case <-released:
+			}
+			return
+		}
+		_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	// Registered after the server's own cleanup, so it runs first and a held
+	// handler cannot keep the server's Close waiting.
+	t.Cleanup(func() { close(released) })
+	return server
+}
+
+// streamWithIdleBound streams one request to server from a model with the
+// given idle bound, under ctx, handing each response to consume, and returns
+// the responses and the first error.
+func streamWithIdleBound(
+	ctx context.Context,
+	server *httptest.Server,
+	idle time.Duration,
+	consume func(*model.LLMResponse),
+) ([]*model.LLMResponse, error) {
+	llm := newTestModelWithOptions(openai.ChatModelGPT4oMini, &testClientConfig{
+		APIKey:     "test",
+		BaseURL:    server.URL + "/v1",
+		HTTPClient: server.Client(),
+	}, Options{StreamIdleTimeout: idle})
+	req := &model.LLMRequest{
+		Contents: []*genai.Content{genai.NewContentFromText("Which orchard ships first?", genai.RoleUser)},
+	}
+	var got []*model.LLMResponse
+	var firstErr error
+	for resp, err := range llm.GenerateContent(ctx, req, true) {
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		consume(resp)
+		got = append(got, resp)
+	}
+	return got, firstErr
+}
+
+// TestModel_GenerateStream_IdleBound pins Options.StreamIdleTimeout: it cuts a
+// stream that goes silent, from the request onward, with shared.ErrStreamIdle,
+// and counts only time spent waiting on the server, so neither a stream whose
+// events keep coming nor a slow consumer trips it, and the caller's own
+// cancellation is still reported as the caller's.
+func TestModel_GenerateStream_IdleBound(t *testing.T) {
+	// Each case gets far longer than its bound to finish, so a bound that
+	// never fires fails the case with a context error instead of hanging it.
+	const caseDeadline = 10 * time.Second
+
+	t.Run("silent after the first event", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), caseDeadline)
+		defer cancel()
+		server := newPacedServer(t, 0, true, evCreated)
+		got, err := streamWithIdleBound(ctx, server, 50*time.Millisecond, func(*model.LLMResponse) {})
+		if !errors.Is(err, shared.ErrStreamIdle) {
+			t.Fatalf("err = %v, want %v", err, shared.ErrStreamIdle)
+		}
+		if want := `(1 event, "response.created")`; !strings.Contains(err.Error(), want) {
+			t.Errorf("err = %q, want it to report %s", err, want)
+		}
+		if len(got) != 0 {
+			t.Errorf("got %d responses, want none", len(got))
+		}
+	})
+
+	t.Run("silent before any event", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), caseDeadline)
+		defer cancel()
+		server := newPacedServer(t, 0, true)
+		_, err := streamWithIdleBound(ctx, server, 50*time.Millisecond, func(*model.LLMResponse) {})
+		if !errors.Is(err, shared.ErrStreamIdle) {
+			t.Fatalf("err = %v, want %v", err, shared.ErrStreamIdle)
+		}
+		if !strings.Contains(err.Error(), "(no events)") {
+			t.Errorf("err = %q, want it to report no events", err)
+		}
+	})
+
+	t.Run("events that keep coming outlast the bound", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), caseDeadline)
+		defer cancel()
+		events := []string{evCreated}
+		for range 14 {
+			events = append(events, evDelta1, evDelta2)
+		}
+		events = append(events, evCompleted)
+		// Twenty-nine gaps of 25ms: the stream outlasts the bound by half
+		// again, and each gap is a twentieth of it, a margin a slow machine
+		// does not use up.
+		server := newPacedServer(t, 25*time.Millisecond, false, events...)
+		got, err := streamWithIdleBound(ctx, server, 500*time.Millisecond, func(*model.LLMResponse) {})
+		if err != nil {
+			t.Fatalf("err = %v, want none", err)
+		}
+		if len(got) == 0 || !got[len(got)-1].TurnComplete {
+			t.Errorf("last response does not close the turn, want a final response")
+		}
+	})
+
+	t.Run("a slow consumer does not trip the bound", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), caseDeadline)
+		defer cancel()
+		// Gaps of a twelfth of the bound, so only the consumer's time, more
+		// than twice the bound per partial, could trip it.
+		server := newPacedServer(t, 20*time.Millisecond, false, evCreated, evDelta1, evDelta2, evCompleted)
+		got, err := streamWithIdleBound(ctx, server, 250*time.Millisecond, func(resp *model.LLMResponse) {
+			if resp.Partial {
+				time.Sleep(600 * time.Millisecond)
+			}
+		})
+		if err != nil {
+			t.Fatalf("err = %v, want none", err)
+		}
+		if len(got) == 0 || !got[len(got)-1].TurnComplete {
+			t.Errorf("last response does not close the turn, want a final response")
+		}
+	})
+
+	t.Run("the caller's own cancellation is not reported as idle", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+		defer cancel()
+		server := newPacedServer(t, 0, true, evCreated)
+		_, err := streamWithIdleBound(ctx, server, caseDeadline, func(*model.LLMResponse) {})
+		if err == nil || errors.Is(err, shared.ErrStreamIdle) {
+			t.Fatalf("err = %v, want the caller's context error", err)
+		}
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("err = %v, want it to wrap %v", err, context.DeadlineExceeded)
+		}
+	})
 }

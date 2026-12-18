@@ -20,6 +20,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"net/http"
+	"time"
 
 	openaisdk "github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/option"
@@ -75,6 +76,15 @@ type Config struct {
 	// API references rather than base64 (see FilesConfig). Nil (the default)
 	// sends every document inline.
 	Files *FilesConfig
+
+	// StreamIdleTimeout, when positive, bounds how long a request's stream
+	// may go without an event: waiting for the response headers and the
+	// first event, and between later events, but not the caller's time
+	// handling each response. A stream that goes silent for longer is
+	// canceled and ends with an error wrapping ErrStreamIdle. Set it above
+	// the longest the model can reason without streaming anything, which
+	// grows with the reasoning effort. Zero (the default) sets no bound.
+	StreamIdleTimeout time.Duration
 }
 
 // ErrAPIKeyRequired is returned by NewModel when Config.APIKey is empty.
@@ -127,6 +137,8 @@ func NewModel(_ context.Context, modelName string, cfg *Config) (model.LLM, erro
 
 		Files:         cfg.Files,
 		FilesIdentity: hex.EncodeToString(identity[:8]),
+
+		StreamIdleTimeout: cfg.StreamIdleTimeout,
 	})
 	if err != nil {
 		return nil, err

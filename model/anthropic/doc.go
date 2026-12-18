@@ -47,6 +47,7 @@
 // package's encoding (sessions persisted through it replay them), caller-placed
 // prompt-cache breakpoints with per-breakpoint TTLs, deferred tool loading with
 // tool_reference results, Files API document references, input_examples,
-// cache-write usage split by TTL, and errors that wrap the SDK's
-// *anthropic.Error. https://github.com/google/adk-go/issues/225
+// cache-write usage split by TTL, errors that wrap the SDK's *anthropic.Error,
+// and a stream that closes before message_stop reported as an error.
+// https://github.com/google/adk-go/issues/225
 package anthropic
